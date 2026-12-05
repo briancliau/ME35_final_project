@@ -56,16 +56,16 @@ BAUD = 115200                # must match ESP32 side
 FRAME_SIZE = sensor.QVGA     # 320 x 240
 # Box (x, y, w, h) where the marble sits. Keep it SMALLER than the marble so the
 # grey ground around it is not inside the box. GUESS: 30x30 in the middle.
-ROI = (145, 105, 30, 30)
+ROI = (145, 210, 30, 30)
 
 # ---------- Colors ----------
 # Used only until you train (or if colors.json is missing / broken). GUESSES.
 DEFAULT_COLORS = {
-    "empty": (65,   0,   0),    # light grey ground / empty holder
-    "red":   (24, 39, 28),
-    "green": (19, -24,  22),
-    "blue":  (13,  9, -30),
-    "black": (5,   -4,   2),
+    "empty": (70, -12, 41),  # light grey ground / empty holder
+    "red": (20, 36, 20),
+    "green": (27, -25, 16),
+    "blue": (28, 40, -70),
+    "black": (2, -2, 1),
 }
 # How much each LAB part counts in the distance. Brightness (L) changes with
 # shadows and marble position, so the color parts (A, B) count more. L still
@@ -342,7 +342,7 @@ def wait_for_user(name):
 
 
 def train_one(name):
-    """Learn whatever is in the holder right now as `name`, and save."""
+    """Learn whatever is in the holder right now as name, and save."""
     global cam_settings
     lab = sample()
     colors[name] = lab
@@ -536,6 +536,5 @@ def main():
                   % (lab[0], lab[1], lab[2], name, int(d), stable_color()[0], clock.fps()))
 
         check_uart(lab)
-
 
 main()
