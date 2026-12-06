@@ -1,4 +1,8 @@
-# openmv_marble_color.py  (fixed-box marble color + AprilTag driving)
+# main.py for the OpenMV Cam on the AUTOBOT (fixed-box marble color).
+# In the full system the laptop drives, so TAGS_ENABLED = False: the camera only
+# reports the marble color to the autobot ESP32 over I2C (register COLOR).
+#
+# (was: openmv_marble_color.py, fixed-box marble color + AprilTag driving)
 # Runs on the OpenMV Cam RT1062. Save it to the camera as main.py to run on power-up.
 #
 # Two jobs in the same loop, on every frame:
@@ -100,7 +104,7 @@ MIN_VOTES = 6
 
 # ---------- APRILTAG DRIVING ----------
 # Same idea as aruco_follow.py, but the camera does the work and talks I2C.
-TAGS_ENABLED = True
+TAGS_ENABLED = False         # the LAPTOP now drives with ArUco; the camera only checks marble color
 TAG_FAMILY = "TAG36H11"       # print tags from this family (the OpenMV default)
 # "overhead": camera looks DOWN at the arena and sees two tags, like aruco_follow.py:
 #             STATIC_ID stays put, ROBOT_ID is on the robot. Parks the robot beside STATIC_ID.
@@ -754,25 +758,24 @@ i2c_target = None
 
 
 def start_i2c():
-    """Start the I2C target on P4 (SCL) / P5 (SDA).
-    First asks for the pins by name; if this firmware does not let you choose
-    pins for this bus, it falls back to the bus's fixed pins (I2C1 = P4/P5)."""
+    """Start the I2C target. Your firmware uses I2C1's fixed pins (P4 = SCL, P5 = SDA),
+    so try that first; only older firmware needs the pins named."""
     global i2c_target
-    from machine import Pin
     try:
+        i2c_target = I2CTarget(I2C_ID, addr=I2C_ADDR, mem=regs)
+        print("I2C target ready: bus %d (P4 = SCL, P5 = SDA), address 0x%02X" % (I2C_ID, I2C_ADDR))
+        return
+    except Exception as e:
+        first = e
+    try:
+        from machine import Pin
         i2c_target = I2CTarget(I2C_ID, addr=I2C_ADDR, mem=regs,
                                scl=Pin(I2C_SCL_PIN), sda=Pin(I2C_SDA_PIN))
         print("I2C target ready: bus %d, address 0x%02X, SCL = %s, SDA = %s"
               % (I2C_ID, I2C_ADDR, I2C_SCL_PIN, I2C_SDA_PIN))
-        return
     except Exception as e:
-        print("I2C target with named pins failed (%s), trying the bus's own pins" % e)
-    try:
-        i2c_target = I2CTarget(I2C_ID, addr=I2C_ADDR, mem=regs)
-        print("I2C target ready: bus %d (fixed pins: I2C1 = P4 SCL, P5 SDA), address 0x%02X"
-              % (I2C_ID, I2C_ADDR))
-    except Exception as e:
-        print("I2C target failed to start:", e)
+        print("I2C target failed to start:", first, "/", e)
+        print("Update the OpenMV firmware (Tools > Install the latest release firmware).")
 
 
 def _u8(v):
