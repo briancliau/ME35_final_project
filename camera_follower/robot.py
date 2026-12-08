@@ -28,11 +28,11 @@ ADV_INTERVAL_US = 100000
 # ---------- Motors ----------
 # Motor 1 = LEFT (pins 14, 27), Motor 2 = RIGHT (pins 12, 13).
 # PIN_A is the "forward" pin and PIN_B the "backward" pin of each motor.
-LEFT_PIN_A = 14
-LEFT_PIN_B = 27
-RIGHT_PIN_A = 12
-RIGHT_PIN_B = 13
-LEFT_REVERSED = False        # set True if the LEFT motor spins the wrong way
+LEFT_PIN_A = 12
+LEFT_PIN_B = 13
+RIGHT_PIN_A = 14
+RIGHT_PIN_B = 27
+LEFT_REVERSED = True        # set True if the LEFT motor spins the wrong way
 RIGHT_REVERSED = False       # set True if the RIGHT motor spins the wrong way
 PWM_FREQ_HZ = 1000
 MAX_SPEED_PERCENT = 100      # cap on motor speed (1-100)
@@ -215,3 +215,5 @@ try:
     asyncio.run(main())
 finally:
     asyncio.new_event_loop()
+
+

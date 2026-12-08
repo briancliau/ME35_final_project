@@ -11,7 +11,8 @@
 #   * Wi-Fi + MQTT: subscribes to ZONE_TOPIC to learn which color goes in zones A, B, C.
 #     Once it has the colors it disconnects from MQTT (it no longer needs it).
 #   * Reads the marble color from the OpenMV camera (I2C, marble_eye.py) before every drop.
-#   * Drops the marble with a servo (DROP_SERVO_PIN).
+#   * Drops the marble with the DC-motor dispenser (encoder): pushes out DISP_COUNTS
+#     encoder counts, then back to where it started (like your dc_motor.py charger_out/in).
 #
 # Board LED: green forward, red reverse, blue/white turning (as robot.py),
 #            yellow = waiting for a marble at the loading zone, purple = dropping.
@@ -59,11 +60,17 @@ MAX_SPEED_PERCENT = 100
 DRIVE_TIMEOUT_MS = 500       # stop if no drive packet for this long
 DRIVE_UPDATE_MS = 20
 
-# ---------- Marble drop servo ----------
-DROP_SERVO_PIN = 18          # GUESS: any free pin (not 12/13/14/27, 15, 21/22)
-SERVO_CLOSED_DEG = 0         # holds the marble
-SERVO_OPEN_DEG = 90          # lets it roll out
-DROP_OPEN_MS = 800           # how long the gate stays open
+# ---------- Marble dispenser: DC motor with encoder (from dc_motor.py) ----------
+# PINS ARE GUESSES: 14/27 + 12/13 drive the wheels and 21/22 are the camera's I2C,
+# so the dispenser motor and encoder need other pins. Set them to your wiring.
+DISP_M1, DISP_M2 = 25, 26    # motor pins (dc_motor.py: Motor(m1, m2, ...))
+DISP_ENC_A, DISP_ENC_B = 34, 35   # encoder pins (34/35 are input-only, fine for an encoder)
+DISP_FREQ_HZ = 50            # same as dc_motor.py
+DISP_SPEED = 50              # percent, same as dc_motor.py
+DISP_OUT_DIRECTION = 0       # dc_motor.py: start(0) pushes OUT (charger_out), start(1) pulls IN
+DISP_COUNTS = 6000           # encoder counts out (dc_motor.py: start + 6000)
+DISP_PAUSE_MS = 500          # wait at the end so the marble rolls off
+DISP_TIMEOUT_MS = 4000       # stop the motor if it hasn't got there in this time (jam / wrong pins)
 
 # ---------- Marble check ----------
 MIN_VOTES = 6                # camera votes (of 9) needed to trust the color
@@ -114,7 +121,7 @@ def led_for(throttle, steer):
 
 
 # ---------------------------------------------------------------------
-# Motors and servo
+# Drive motors
 # ---------------------------------------------------------------------
 class Motor:
     def __init__(self, pin_fwd, pin_bwd, reversed_):
@@ -145,26 +152,84 @@ def stop_motors():
     right_motor.set(0)
 
 
-servo = PWM(Pin(DROP_SERVO_PIN), freq=50)
+# ---------------------------------------------------------------------
+# Dispenser: your dc_motor.py Count + Motor classes
+# ---------------------------------------------------------------------
+class Count(object):
+    def __init__(self, A, B):
+        self.A = Pin(A, Pin.IN)
+        self.B = Pin(B, Pin.IN)
+        self.counter = 0
+        self.A.irq(self.cb, Pin.IRQ_FALLING | Pin.IRQ_RISING)
+        self.B.irq(self.cb, Pin.IRQ_FALLING | Pin.IRQ_RISING)
+
+    def cb(self, msg):
+        other, inc = (self.B, 1) if msg == self.A else (self.A, -1)
+        self.counter += -inc if msg.value() != other.value() else inc
+
+    def value(self):
+        return self.counter
 
 
-def servo_deg(deg):
-    # 0.5 ms .. 2.5 ms pulse over a 20 ms period
-    us = 500 + int(2000 * max(0, min(180, deg)) / 180)
-    servo.duty_u16(us * 65535 // 20000)
+class DispenserMotor:
+    def __init__(self, m1, m2, A, B):
+        self.enc = Count(A, B)
+        self.M1 = PWM(Pin(m1), freq=DISP_FREQ_HZ, duty_u16=0)
+        self.M2 = PWM(Pin(m2), freq=DISP_FREQ_HZ, duty_u16=0)
+        self.stop()
+
+    def pos(self):
+        return self.enc.value()
+
+    def stop(self):
+        self.M1.duty_u16(0)
+        self.M2.duty_u16(0)
+
+    def start(self, direction=0, speed=50):
+        if direction:
+            self.M1.duty_u16(int(speed * 65535 / 100))
+            self.M2.duty_u16(0)
+        else:
+            self.M1.duty_u16(0)
+            self.M2.duty_u16(int(speed * 65535 / 100))
 
 
-servo_deg(SERVO_CLOSED_DEG)
+dispenser = DispenserMotor(DISP_M1, DISP_M2, DISP_ENC_A, DISP_ENC_B)
+
+
+async def _run_until(direction, done):
+    """Run the dispenser until done() is True or the timeout hits. True = got there."""
+    t0 = ticks_ms()
+    dispenser.start(direction, DISP_SPEED)
+    try:
+        while not done():
+            if ticks_diff(ticks_ms(), t0) > DISP_TIMEOUT_MS:
+                print("dispenser: timeout at", dispenser.pos(), "(jammed, wrong pins, or encoder not counting)")
+                return False
+            await asyncio.sleep_ms(5)
+        return True
+    finally:
+        dispenser.stop()
 
 
 async def drop():
+    """Push the marble out (DISP_COUNTS), wait, then pull back to the start position.
+    Uses >= / <= instead of dc_motor.py's != so it can't run forever if it skips a count.
+    Works whichever way the encoder counts."""
     global led_override
     stop_motors()
     led_override = (160, 0, 255)
-    servo_deg(SERVO_OPEN_DEG)
-    await asyncio.sleep_ms(DROP_OPEN_MS)
-    servo_deg(SERVO_CLOSED_DEG)
-    await asyncio.sleep_ms(300)
+    start = dispenser.pos()
+    out_dir = DISP_OUT_DIRECTION
+    await _run_until(out_dir, lambda: abs(dispenser.pos() - start) >= DISP_COUNTS)
+    moved = dispenser.pos() - start
+    print("dispenser: out", moved, "counts")
+    await asyncio.sleep_ms(DISP_PAUSE_MS)
+    if moved > 0:
+        await _run_until(1 - out_dir, lambda: dispenser.pos() <= start)
+    elif moved < 0:
+        await _run_until(1 - out_dir, lambda: dispenser.pos() >= start)
+    print("dispenser: back at", dispenser.pos(), "(start", start, ")")
     led_override = None
 
 
@@ -261,11 +326,16 @@ async def cmd_task(link, mission):
         await asyncio.sleep_ms(20)
 
 
-async def mqtt_task(mission):
-    """Get the zone colors over MQTT, then hang up."""
-    if secrets is None:
-        print("No secrets.py: skipping MQTT. Start the laptop with --zones (e.g. --zones rkb).")
-        return
+# MQTT runs in its OWN THREAD. Wi-Fi and client.connect() block (sometimes for many
+# seconds if the broker is slow or unreachable); in the main loop that froze everything
+# (driving, Bluetooth, camera prints). The thread only stores the zone colors;
+# mqtt_task (below, in the main loop) hands them to the mission.
+_mqtt_zones = None
+_mqtt_done = False
+
+
+def mqtt_thread():
+    global _mqtt_zones, _mqtt_done
     try:
         from umqtt.simple import MQTTClient
     except ImportError:
@@ -276,41 +346,43 @@ async def mqtt_task(mission):
     client_id = "autobot_" + ubinascii.hexlify(machine.unique_id()).decode()
 
     def on_msg(topic, msg):
+        global _mqtt_zones
         text = msg.decode()
         print("MQTT", topic, text)
         zones = parse_zone_message(text)
         if zones:
-            mission.set_zones(zones)
+            _mqtt_zones = zones
         else:
             print("could not read zone colors from:", text)
 
-    while len(mission.zones) < 3:
+    while not _mqtt_done:
         client = None
         try:
             if not wlan.isconnected():
+                print("MQTT: connecting to Wi-Fi", secrets.SSID)
                 wlan.connect(secrets.SSID, secrets.PWD)
                 for _ in range(100):
                     if wlan.isconnected():
                         break
-                    await asyncio.sleep_ms(100)
+                    time.sleep_ms(100)
                 if not wlan.isconnected():
                     raise OSError("no Wi-Fi")
-            stop_motors()        # connect() blocks for a moment: don't drive blind
+            print("MQTT: connecting to broker", secrets.mqtt_url)
             client = MQTTClient(client_id, secrets.mqtt_url, secrets.port, keepalive=30)
             client.set_callback(on_msg)
             client.connect()
             client.subscribe(ZONE_TOPIC)
             print("MQTT connected, waiting for", ZONE_TOPIC)
             last_ping = ticks_ms()
-            while len(mission.zones) < 3:
+            while not _mqtt_done:
                 client.check_msg()
                 if ticks_diff(ticks_ms(), last_ping) > 10000:
                     client.ping()
                     last_ping = ticks_ms()
-                await asyncio.sleep_ms(100)
+                time.sleep_ms(100)
         except Exception as e:
             print("MQTT:", e)
-            await asyncio.sleep_ms(MQTT_RETRY_MS)
+            time.sleep_ms(MQTT_RETRY_MS)
         finally:
             if client:
                 try:
@@ -318,6 +390,26 @@ async def mqtt_task(mission):
                 except Exception:
                     pass
     print("zone colors known, MQTT closed")
+
+
+async def mqtt_task(mission):
+    """Start the MQTT thread and pass its zone colors to the mission."""
+    global _mqtt_done
+    if secrets is None:
+        print("No secrets.py: skipping MQTT. Start the laptop with --zones (e.g. --zones rkb).")
+        return
+    try:
+        import _thread
+        _thread.stack_size(16384)
+        _thread.start_new_thread(mqtt_thread, ())
+    except Exception as e:
+        print("Could not start the MQTT thread:", e, "- use --zones on the laptop.")
+        return
+    while len(mission.zones) < 3:
+        if _mqtt_zones:
+            mission.set_zones(_mqtt_zones)
+        await asyncio.sleep_ms(200)
+    _mqtt_done = True                 # zones known (MQTT or laptop): the thread hangs up
 
 
 async def status_led_task(mission):
@@ -366,10 +458,10 @@ async def main():
         return eye.read_color()
 
     mission = Mission(link.send, read_color, drop, min_votes=MIN_VOTES, settle_ms=SETTLE_MS)
-    #asyncio.create_task(drive_task(link))
-    #asyncio.create_task(cmd_task(link, mission))
-    #asyncio.create_task(mqtt_task(mission))
-    #asyncio.create_task(status_led_task(mission))
+    asyncio.create_task(drive_task(link))
+    asyncio.create_task(cmd_task(link, mission))
+    asyncio.create_task(mqtt_task(mission))
+    asyncio.create_task(status_led_task(mission))
     if PRINT_CAMERA:
         asyncio.create_task(camera_print_task(eye))
     while True:

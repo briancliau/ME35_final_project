@@ -37,7 +37,7 @@ RECONNECT_DELAY_S = 1.0
 # ---------- Camera / markers ----------
 CAMERA_INDEX = 0
 FLIP_FRAME = True               # same as your old code; set False if the image is not mirrored
-STATIC_ID = 7                   # stays where it is
+STATIC_ID = 1                   # stays where it is
 ROBOT_ID = 8                    # the one that drives
 MARKER_LOST_GRACE_S = 0.2       # keep the last command this long if a marker flickers out
 
