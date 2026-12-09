@@ -49,6 +49,8 @@ FIX_SPEED = 70           # backing-up speed (30% was too weak on the L298N)
 BACK_UP = True           # back up when more than TOLERANCE past the target
 SLOW_ZONE = 0            # last counts before the target at SLOW_SPEED (0 = off, as in drop_only_test.py)
 SLOW_SPEED = 35          # percent; raise it if the motor stalls near the target
+
+PRESPIN_STEPS = 2        # dispenser steps before the first camera read (2 spins to line up)
 # ====================================================
 
 
@@ -204,6 +206,14 @@ async def main():
         return
 
     d = Dispenser()
+    for i in range(PRESPIN_STEPS):
+        print("pre-spin %d/%d" % (i + 1, PRESPIN_STEPS))
+        if not await d.step():
+            print("dispenser problem during pre-spin: stopping")
+            await sound("sad")
+            return
+        await asyncio.sleep_ms(BETWEEN_MS)
+    d.n_marbles = 0               # pre-spin steps don't count toward MAX_DROPS
     need = 0                      # index in ORDER of the next color we need
     wrong = 0
     empties = 0                   # empty steps in a row

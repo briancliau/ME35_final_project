@@ -71,6 +71,18 @@ def read_goal(path):
     return grid
 
 
+def load_order(grid):
+    """Marbles in load order: column 1 (top to bottom), then column 2, then column 3.
+    Returns a list of (color, row, col), 1-based, skipping empty cells."""
+    order = []
+    for c in range(GRID):
+        for r in range(GRID):
+            name = grid[r][c][0]
+            if name != "empty":
+                order.append((name, r + 1, c + 1))
+    return order
+
+
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else "goal.jpg"
     grid = read_goal(path)
@@ -83,6 +95,11 @@ def main():
     print("needed: %s  (%d marbles)" % (
         ", ".join("%s %d" % (k, v) for k, v in counts.items()) or "nothing",
         sum(counts.values())))
+    order = load_order(grid)
+    print("load order (by column):")
+    for n, (name, r, c) in enumerate(order, 1):
+        print("  %d. %-6s (col %d, row %d)" % (n, name, c, r))
+    print("order: %s" % ", ".join(name for name, _, _ in order))
     if "-v" in sys.argv:   # show the measured colors, handy for tuning REFERENCE
         for i, row in enumerate(grid):
             print("row %d RGB: %s" % (i + 1, "  ".join(str(rgb) for _, rgb in row)))
