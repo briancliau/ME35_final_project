@@ -366,9 +366,8 @@ def main():
                 follower.reset()
             # else: marker flickered out for a moment - keep the previous command
  
-            link.set_command(*cmd)
-            if static_id is None:
-                route_text = "route: FINISHED (r = restart)"
+            link.set_command(*cmd)                                                                                        
+            if static_id is None                route_text = "route: FINISHED (r = restart)"
             else:
                 route_text = "route: marker {} (stop {}/{})".format(static_id, route["i"] + 1, len(ROUTE))
             draw_overlay(frame, robot, static, static_id, route_text, follower, cmd, link, running)

@@ -24,7 +24,7 @@
 #   3  THROTTLE  int8 -100..100
 #   4  STATE     0 idle, 1 turn, 2 forward, 3 reverse, 4 align, 5 done (parked),
 #                6 lost (tag not seen), 7 search, 8 paused
-#   5  COLOR     stable marble color: 0 unknown, 1 empty, 2 red, 3 green, 4 blue, 5 black
+#   5  COLOR     stable marble color: 0 unknown, 1 empty, 2 red, 3 green, 4 blue, 5 black, 6 white
 #   6  VOTES     how many of the last 9 frames agreed
 #   7  L         live LAB in the box: L 0..100
 #   8  A         int8
@@ -60,7 +60,7 @@ import image
 
 # ---------- Training ----------
 TRAIN_ON_START = False       # True: run guided training as soon as the script starts
-TRAIN_ORDER = ("empty", "red", "blue", "green", "black")   # "empty" must be first
+TRAIN_ORDER = ("empty", "red", "blue", "green", "black", "white")   # "empty" must be first
 TRAIN_WAIT_S = 10            # seconds to swap the marble before each sample
 SAMPLE_FRAMES = 20           # frames averaged per color
 TRAIN_PIN = None             # e.g. "P0": pushbutton between this pin and GND. None = no button.
@@ -78,16 +78,17 @@ I2C_ADDR = 0x12              # must match robot_i2c.py / marble_eye.py
 FRAME_SIZE = sensor.QVGA     # 320 x 240
 # Box (x, y, w, h) where the marble sits. Keep it SMALLER than the marble so the
 # grey ground around it is not inside the box. 30x30 at the bottom middle.
-ROI = (145, 200, 30, 30)       # bottom middle: x centred (320-30)/2, y = 240-30-10
+ROI = (255, 180, 30, 30)       # Brian's box (2026-12-07)
 
 # ---------- Colors ----------
 # Used only until you train (or if colors.json is missing / broken). GUESSES.
 DEFAULT_COLORS = {
-    "empty": (65, 0, 0), # light grey ground / empty holder
-    "red": (20, 36, 20),
-    "green": (27, -25, 16),
-    "blue": (28, 40, -70),
-    "black": (2, -2, 1),
+    "empty": (43, 36, 6), # light grey ground / empty holder
+    "red": (22, 39, 23),
+    "green": (26, -11, 6),
+    "blue": (24, 44, -71),
+    "black": (2, -2, 0),
+    "white": (100, -3, 0),
 }
 # How much each LAB part counts in the distance. Brightness (L) changes with
 # shadows and marble position, so the color parts (A, B) count more. L still
@@ -164,6 +165,7 @@ LED_HINT = {
     "green": ("green",),
     "blue":  ("blue",),
     "black": ("red", "green", "blue"),    # white
+    "white": ("blue", "green"),           # cyan
 }
 
 
@@ -319,6 +321,10 @@ def load_colors():
             c[name] = (lab[0], lab[1], lab[2])
         if not c:
             raise ValueError("no colors in file")
+        for name in DEFAULT_COLORS:          # e.g. "white" added after the file was saved
+            if name not in c:
+                c[name] = DEFAULT_COLORS[name]
+                print("No trained", name, "- using the guess", c[name], "(train it!)")
         colors = c
         cam_settings = data.get("camera", {})
         print("Loaded", COLORS_FILE, ":", colors)
@@ -750,7 +756,7 @@ R_CMD, R_CMD_ARG = 16, 17
 CMD_GO, CMD_STOP, CMD_TRAIN_ALL, CMD_TRAIN_ONE = 1, 2, 3, 4
 
 STATES = ("idle", "turn", "forward", "reverse", "align", "done", "lost", "search", "paused")
-COLOR_CODES = ("unknown", "empty", "red", "green", "blue", "black")
+COLOR_CODES = ("unknown", "empty", "red", "green", "blue", "black", "white")   # same as marble_eye.py
 
 regs = bytearray(32)
 regs[R_MAGIC] = 0xA5

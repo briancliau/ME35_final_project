@@ -21,8 +21,11 @@ mission_control.py - runs on the LAPTOP (regular Python 3.9+, not MicroPython).
                     then it goes back to the same stop.
 5. At HOME the autobot says "D": the laptop saves the overhead picture as drawing.jpg.
 
-Markers (DICT_4X4_50): 1 loading dock, 2 drawing corner, 3/4/5 zones A/B/C, 8 on the autobot
-(top of marker 8 = robot front).
+Markers (DICT_4X4_50), arena layout of 2026-12-10:
+    5 START / loading dock (green box)      4 drawing corner with the chutes (purple box)
+    2 zone A (top left)                     1 zone B (middle box)      3 zone C
+    8 on the autobot (top of marker 8 = robot front)
+Route after g: 5 -> 4 (draw) -> zone A (top left) -> zone B (1) -> zone C (3) -> back to 5.
 
 Keys (click the video window first):
     q quit   space pause/resume   g GO (marbles loaded)   a "arrived" by hand
@@ -71,6 +74,17 @@ RECONNECT_DELAY_S = 1.0
 
 # ---------- Camera / markers (working values from aruco_follow.py, 2026-12-07) ----------
 CAMERA_INDEX = 0
+# Sharper picture so the small drawing-corner marker (4) is found. The camera may refuse a
+# size: the real size is printed at start. If the video gets slow, try 1280 x 720.
+CAMERA_WIDTH = 1920
+CAMERA_HEIGHT = 1080
+CAMERA_MJPG = True           # most USB webcams only give full HD at a good frame rate in MJPG
+CAMERA_AUTOFOCUS = True      # False + CAMERA_FOCUS to lock focus (0..255 on most webcams)
+CAMERA_FOCUS = None          # e.g. 0 (far away). None = leave it
+CAMERA_SHARPNESS = None      # e.g. 200. None = leave it
+DETECT_SHARPEN = True        # sharpen + boost contrast of the gray image before looking for markers
+DETECT_UPSCALE = 1.0         # 1.5 or 2.0 helps tiny markers (slower); corners are scaled back
+SHOW_WIDTH = 1280            # the window is shrunk to this width (clicks are scaled back)
 FLIP_FRAME = True            # KEEP True: this camera image comes in mirrored
 ROBOT_ID = 8
 MARKER_LOST_GRACE_S = 0.2
@@ -80,15 +94,16 @@ PHOTO_FILE = "drawing.jpg"   # saved from the overhead camera when the autobot s
 # Where to park for each place: (marker id, forward_px, right_px) in that marker's OWN frame
 # (forward = where the printed marker's top points). Same as TARGETS in aruco_follow.py.
 # Left-click the video during a stop to set it; the line to paste is printed.
+# New arena layout (2026-12-10). Offsets are GUESSES: click the red circle into place.
 PLACES = {
-    "LOAD":   (1, -95, 0),       # behind marker 1 (Brian's spot in aruco_follow.py)
-    "HOME":   (1, -95, 0),       # loading dock at the end (photo)
-    "DRAW 1": (2, -95, -40),     # GUESS: three lanes beside the drawing-corner marker
-    "DRAW 2": (2, -95, 0),       # GUESS
-    "DRAW 3": (2, -95, 40),      # GUESS
-    "ZONE A": (3, -95, 0),       # GUESS
-    "ZONE B": (4, -95, 0),       # GUESS
-    "ZONE C": (5, -95, 0),       # GUESS
+    "LOAD":   (5, -95, 0),       # start / loading dock, green box (marker 5)
+    "HOME":   (5, -95, 0),       # back to the start at the end (photo)
+    "DRAW 1": (4, -190, -40),     # drawing chutes, purple box (marker 4): three lanes
+    "DRAW 2": (4, -190, 0),
+    "DRAW 3": (4, -210, 40),
+    "ZONE A": (2, -95, 0),       # top left (marker 2: change the id if that box has another)
+    "ZONE B": (1, -95, 0),       # middle box (marker 1)
+    "ZONE C": (3, -95, 0),       # marker 3
 }
 PLACES_FILE = "places.json"  # clicked spots are saved here and loaded at every start
                              # (they win over the numbers above; delete the file to go back)
@@ -301,9 +316,17 @@ def load_places():
     try:
         with open(PLACES_FILE) as f:
             saved = json.load(f)
+        used = {}
         for name, v in saved.items():
-            PLACES[name] = tuple(int(x) for x in v)
-        print("Parking spots loaded from", PLACES_FILE, ":", saved)
+            v = tuple(int(x) for x in v)
+            if name in PLACES and PLACES[name][0] != v[0]:
+                # clicked for the OLD layout (other marker): ignore it, click it again
+                print("Ignoring old spot for %s (marker %d, now marker %d): click it again"
+                      % (name, v[0], PLACES[name][0]))
+                continue
+            PLACES[name] = v
+            used[name] = v
+        print("Parking spots loaded from", PLACES_FILE, ":", used)
     except Exception as e:
         print("Could not read", PLACES_FILE, ":", e)
 
@@ -553,6 +576,55 @@ def draw_overlay(frame, robot, follower, mission, cmd, radio, running, marker, s
         cv2.putText(frame, text, (10, 24 + 22 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2)
 
 
+def open_camera():
+    cam = cv2.VideoCapture(CAMERA_INDEX)
+    if not cam.isOpened():
+        print("Could not open camera", CAMERA_INDEX)
+        return None
+    if CAMERA_MJPG:
+        cam.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cam.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
+    cam.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
+    cam.set(cv2.CAP_PROP_AUTOFOCUS, 1 if CAMERA_AUTOFOCUS else 0)
+    if CAMERA_FOCUS is not None:
+        cam.set(cv2.CAP_PROP_FOCUS, CAMERA_FOCUS)
+    if CAMERA_SHARPNESS is not None:
+        cam.set(cv2.CAP_PROP_SHARPNESS, CAMERA_SHARPNESS)
+    print("Camera size: %dx%d (asked for %dx%d)" % (cam.get(cv2.CAP_PROP_FRAME_WIDTH),
+          cam.get(cv2.CAP_PROP_FRAME_HEIGHT), CAMERA_WIDTH, CAMERA_HEIGHT))
+    return cam
+
+
+def make_detector():
+    p = cv2.aruco.DetectorParameters()
+    p.minMarkerPerimeterRate = 0.01          # find small / far markers (default 0.03)
+    p.adaptiveThreshWinSizeMin = 3
+    p.adaptiveThreshWinSizeMax = 53
+    p.adaptiveThreshWinSizeStep = 4
+    p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX   # steadier corners and headings
+    p.errorCorrectionRate = 0.8
+    return cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), p)
+
+
+_clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+
+
+def find_markers(detector, frame):
+    """detectMarkers on a cleaned-up gray image; corners come back in frame pixels."""
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    if DETECT_SHARPEN:
+        gray = _clahe.apply(gray)
+        blur = cv2.GaussianBlur(gray, (0, 0), 2)
+        gray = cv2.addWeighted(gray, 1.6, blur, -0.6, 0)      # unsharp mask
+    if DETECT_UPSCALE and DETECT_UPSCALE != 1.0:
+        gray = cv2.resize(gray, None, fx=DETECT_UPSCALE, fy=DETECT_UPSCALE,
+                          interpolation=cv2.INTER_CUBIC)
+    corners, ids, rej = detector.detectMarkers(gray)
+    if DETECT_UPSCALE and DETECT_UPSCALE != 1.0 and ids is not None:
+        corners = tuple(c / DETECT_UPSCALE for c in corners)
+    return corners, ids, rej
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("image", nargs="?", default="goal.jpg")
@@ -567,12 +639,10 @@ def main():
     mission = Mission(radio, order, route, args.zones)
     radio.start()
 
-    cam = cv2.VideoCapture(CAMERA_INDEX)
-    if not cam.isOpened():
-        print("Could not open camera", CAMERA_INDEX)
+    cam = open_camera()
+    if cam is None:
         return
-    detector = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50),
-                                       cv2.aruco.DetectorParameters())
+    detector = make_detector()
     follower = Follower()
     running = True
     cmd = (0, 0)
@@ -580,7 +650,10 @@ def main():
     was_connected = False
     clicked = {"marker": None, "name": None}
 
+    view = {"scale": 1.0}             # window size / camera size (clicks are scaled back)
+
     def on_click(event, x, y, flags, param):
+        x, y = x / view["scale"], y / view["scale"]
         m, name = clicked["marker"], clicked["name"]
         if event == cv2.EVENT_LBUTTONDOWN and m is not None and name:
             d = np.array([x, y], dtype=float) - m.center
@@ -610,7 +683,7 @@ def main():
             if FLIP_FRAME:
                 frame = cv2.flip(frame, 1)
             clean = frame.copy()
-            corners, ids, _ = detector.detectMarkers(frame)
+            corners, ids, _ = find_markers(detector, frame)
             found = {}
             if ids is not None:
                 cv2.aruco.drawDetectedMarkers(frame, corners, ids)
@@ -671,6 +744,11 @@ def main():
 
             draw_overlay(frame, robot, follower, mission, cmd, radio, running,
                          marker, spot)
+            h, w = frame.shape[:2]
+            view["scale"] = min(1.0, SHOW_WIDTH / float(w)) if SHOW_WIDTH else 1.0
+            if view["scale"] < 1.0:
+                frame = cv2.resize(frame, None, fx=view["scale"], fy=view["scale"],
+                                   interpolation=cv2.INTER_AREA)
             cv2.imshow("mission control", frame)
             key = cv2.waitKey(1) & 0xFF
             if key == ord("q"):
@@ -701,3 +779,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+ 
