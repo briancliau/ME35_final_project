@@ -92,14 +92,15 @@ DRIVE_UPDATE_MS = 20
 # ---------- Marble dispenser: rotary, DC motor + encoder (dispense_check_buzzer.py values) ----------
 DISP_M1, DISP_M2 = 18, 19    # L298N inputs (Brian's wiring, 2026-12-07)
 DISP_ENC_A, DISP_ENC_B = 32, 33
-DISP_FREQ_HZ = 50
+DISP_FREQ_HZ = 1000          # was 50: smoother motor, steadier stops
 DISP_SPEED = 50
 DISP_OUT_DIRECTION = 0       # 0 = pushes OUT with the L298N wiring
+DISP_COUNTS_SIGN = -1        # encoder counts DOWN while dispensing (measured 2026-12-11)
 DISP_COUNTS = 645            # encoder counts per marble slot
-DISP_TIMEOUT_MS = 4000
-DISP_START_LEAD = 400        # first guess of how far it coasts after the motor is cut
+DISP_TIMEOUT_MS = 6000       # room for a stall boost + nudge
+DISP_START_LEAD = 130        # how far it coasts after the motor is cut (measured loaded; it keeps learning)
 DISP_FIX_SPEED = 70
-PRESPIN_STEPS = 2            # steps on "GO" before the first camera read (2 spins to line up)
+PRESPIN_STEPS = 4            # steps on "GO" to load the chamber (one slot is already full)
 BETWEEN_MS = 800             # pause after each step (marble rolls off, the next one settles)
  
 # ---------- Marble check ----------
@@ -200,7 +201,7 @@ def stop_motors():
 dispenser = SlotDispenser(DISP_M1, DISP_M2, DISP_ENC_A, DISP_ENC_B, freq=DISP_FREQ_HZ,
                           speed=DISP_SPEED, out_direction=DISP_OUT_DIRECTION, counts=DISP_COUNTS,
                           timeout_ms=DISP_TIMEOUT_MS, start_lead=DISP_START_LEAD,
-                          fix_speed=DISP_FIX_SPEED)
+                          fix_speed=DISP_FIX_SPEED, counts_sign=DISP_COUNTS_SIGN)
 wheels_busy = False          # True while the robot turns itself (chutes / timed reject turn)
  
 if not USE_BUZZER:
@@ -533,4 +534,3 @@ finally:
     if buzzer:
         buzzer.buzzer.duty_u16(0)
     asyncio.new_event_loop()
- 
