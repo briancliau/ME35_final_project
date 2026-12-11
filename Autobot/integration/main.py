@@ -73,7 +73,8 @@ ADV_INTERVAL_US = 100000
  
 # ---------- MQTT ----------
 ZONE_TOPIC = b"ME35/zones"   # GUESS: change to the topic Milan publishes the zone colors on
-MQTT_ENABLED = True          # False = no Wi-Fi at all (give zones with --zones on the laptop).
+MQTT_ENABLED = False         # False = no Wi-Fi at all (give zones with --zones on the laptop).
+                             # Set True for the real run (zone colors from Milan's MQTT message).
                              # Wi-Fi and Bluetooth share one radio on the ESP32: if the laptop
                              # link keeps dropping, test with False first.
 MQTT_RETRY_MS = 3000
@@ -86,6 +87,9 @@ LEFT_REVERSED = True
 RIGHT_REVERSED = False
 PWM_FREQ_HZ = 1000
 MAX_SPEED_PERCENT = 100
+KICK_BELOW = 38              # a wheel starting from a stop below this %: kick it first. The left
+KICK_PCT = 45                # wheel sticks at ~32-35 % from a standstill (measured 2026-12-11),
+KICK_MS = 60                 # but keeps turning at lower power once it's moving
 DRIVE_TIMEOUT_MS = 500       # stop if no drive packet for this long
 DRIVE_UPDATE_MS = 20
  
@@ -172,14 +176,24 @@ class Motor:
             pin_fwd, pin_bwd = pin_bwd, pin_fwd
         self.fwd = PWM(Pin(pin_fwd), freq=PWM_FREQ_HZ, duty_u16=0)
         self.bwd = PWM(Pin(pin_bwd), freq=PWM_FREQ_HZ, duty_u16=0)
- 
+        self.cur = 0
+        self.kick_until = None
+
     def set(self, speed):
         speed = max(-100, min(100, int(speed)))
+        now = time.ticks_ms()
+        if speed == 0:
+            self.kick_until = None
+        elif (self.cur == 0 or (self.cur > 0) != (speed > 0)) and abs(speed) < KICK_BELOW:
+            self.kick_until = time.ticks_add(now, KICK_MS)     # starting / reversing slowly: kick
+        self.cur = speed
+        if speed and self.kick_until is not None and time.ticks_diff(self.kick_until, now) > 0:
+            speed = KICK_PCT if speed > 0 else -KICK_PCT
         duty = abs(speed) * 65535 // 100
         self.fwd.duty_u16(duty if speed > 0 else 0)
         self.bwd.duty_u16(duty if speed < 0 else 0)
- 
- 
+
+
 def mix(throttle, steer):
     left = max(-100, min(100, throttle + steer))
     right = max(-100, min(100, throttle - steer))

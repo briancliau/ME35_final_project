@@ -207,6 +207,16 @@ class Mission:
             self.set_zones(parse_zone_message(text[2:]))
         elif text == "T OK":
             self._turn_ok = True
+        elif text == "S":
+            # calibration (tilt_cal.py): turn the dispenser one slot NOW, no color check
+            if self.busy:
+                return
+            self.busy = True                 # wheels are held still while it dispenses
+            try:
+                ok = await self.step()
+                self.send("S OK" if ok else "S JAM")
+            finally:
+                self.busy = False
         elif text == "GO":
             if not self.busy:
                 await self.go()
