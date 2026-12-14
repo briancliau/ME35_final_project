@@ -9,15 +9,18 @@ Test the MQTT link first with mqtt_test_laptop.py / mqtt_test_esp.py.
     python mqtt_drive_test_with_dispensing.py              colors from MQTT (waits for them)
     python mqtt_drive_test_with_dispensing.py --zones rkg  colors typed here (no MQTT needed;
                                                            sent to the autobot as "Z rkg")
-    python mqtt_drive_test_with_dispensing.py "ZONE B"     only some stops
+    python mqtt_drive_test_with_dispensing.py --goal other.jpg   another goal picture
+    python mqtt_drive_test_with_dispensing.py --no-draw    zones A, B, C only (no drawing zone)
+    python mqtt_drive_test_with_dispensing.py "ZONE B"     only some stops (no drawing marbles)
     python mqtt_drive_test_with_dispensing.py --drive-only only drive, NO marbles, NO "g"
     python mqtt_drive_test_with_dispensing.py --setup      save the parking spots (see below)
 
 DISPENSE TEST: the program waits until the zone colors are known (the video shows "zones: ?"
 until then). It prints the order to LOAD the marbles. Load them, click the video window,
 press g: the autobot spins its dispenser to load them and answers READY, then the laptop
-drives to zone A, B, C and the autobot drops ONE marble at each (it does not check colors:
-first in = first out), then back HOME. At HOME the autobot says "D" and drawing.jpg is saved.
+drives to the DRAWING chutes first (goal.jpg: parks once at DRAW 2, the autobot tilts itself
+to column 1 / 3 with chutes.py), then back to the LOADING ZONE (reload, press g), then zone A, B, C, one marble at each stop (it does not check
+colors: first in = first out), then back HOME. At HOME the autobot says "D" and drawing.jpg is saved.
 
 Keys (click the video window first):
     g           marbles are loaded: start (dispense test); needs the zone colors first
@@ -126,6 +129,10 @@ def main():
                     help="only drive to the places: no marbles, waits for nothing (old behavior)")
     ap.add_argument("--zones", default=None,
                     help="zone colors A,B,C as letters (r g b k w). Default: wait for them over MQTT")
+    ap.add_argument("--goal", default="goal.jpg",
+                    help="goal picture for the DRAWING zone (default goal.jpg): drops its marbles in the "
+                         "chutes (DRAW 1-3) before the zones")
+    ap.add_argument("--no-draw", action="store_true", help="skip the drawing zone: zones A, B, C only")
     ap.add_argument("--broker", default=BROKER_IP, help="MQTT broker address (default: %s)" % BROKER_IP)
     ap.add_argument("--port", type=int, default=1883)
     ap.add_argument("--camera", type=int, default=None,
@@ -141,15 +148,25 @@ def main():
 
     mc.load_places()
     route = args.places or (SETUP_ROUTE if args.setup else DEFAULT_ROUTE)
+    order = []                            # drawing marbles [(color name, row, col)] in load order
+    if args.dispense and not args.places and not args.no_draw:
+        try:
+            order, route = mc.make_plan(args.goal)     # DRAW stops + zones + HOME, like the mission
+            first_zone = next((k for k, p in enumerate(route) if p.startswith("ZONE")), None)
+            if first_zone and any(p.startswith("DRAW") for p in route[:first_zone]):
+                route.insert(first_zone, "LOAD")       # back to the loading zone: reload, press g
+        except Exception as e:
+            print("No drawing zone (could not read %s: %s). Zones only; --no-draw hides this." % (args.goal, e))
+            order = []
     for p in route:
         if p not in mc.PLACES:
             raise SystemExit("unknown place %r. Known: %s" % (p, ", ".join(mc.PLACES)))
     print("Route:", " -> ".join(route))
 
     radio = mc.Radio()
-    # Dispense test: the same Mission class as mission_control.py, with no drawing marbles.
+    # Dispense test: the same Mission class as mission_control.py (drawing marbles from the goal picture).
     # Zone colors: --zones, or they arrive from the autobot ("Z rgb", it got them by MQTT).
-    mission = mc.Mission(radio, [], route, args.zones) if args.dispense else None
+    mission = mc.Mission(radio, order, route, args.zones) if args.dispense else None
     announced = None                      # zones string the load order was printed for
 
     def announce_zones():
@@ -159,13 +176,29 @@ def main():
             return
         announced = z
         names = dict(zip("ABC", z))
-        wanted = [names[p.split()[-1]] for p in route if p.startswith("ZONE")]
+        draw = iter(order)
+        phases = [[]]                     # route order = loading order (first in = first out)
+        for p in route:
+            if p == "LOAD":
+                phases.append([])         # back at the loading zone: load the next batch
+            elif p.startswith("DRAW"):
+                n = next(draw, None)
+                if n:
+                    phases[-1].append("%s (drawing column %s, row %s)" % (n[0], n[2], n[1]))
+            elif p.startswith("ZONE"):
+                phases[-1].append("%s (zone %s)" % (mc.NAME[names[p.split()[-1]]], p.split()[-1]))
         print("")
         print("=" * 52)
         print(" DISPENSE TEST: zone A %s, zone B %s, zone C %s" % tuple(mc.NAME[c].upper() for c in z))
-        print(" LOAD THE MARBLES IN THIS ORDER (first in = first out):")
-        print("   " + ", ".join(mc.NAME[c] for c in wanted))
-        print(" Extra marbles behind them are fine. Then press g in the video window.")
+        for k, seq in enumerate(phases):
+            if len(phases) > 1:
+                print(" LOAD NOW, then press g:" if k == 0 else
+                      " THEN, back at the LOADING ZONE, reload these and press g again:")
+            else:
+                print(" LOAD THE MARBLES IN THIS ORDER (first in = first out):")
+            for j, text in enumerate(seq, 1):
+                print("  %2d. %s" % (j, text))
+        print(" Extra marbles behind them are fine.")
         print("=" * 52)
         print("")
 
@@ -176,6 +209,15 @@ def main():
     if mission and not args.zones:
         threading.Thread(target=listen_mqtt, args=(args.broker, args.port, mqtt_in, mqtt_stop),
                          daemon=True).start()
+    def park(m):
+        """Tell the autobot we are at the stop ("A <place>"). If the NEXT stop is the same
+        drawing column, say KEEP first: the autobot stays tilted for it (no turning back to
+        square and tilting again between the marbles of one column)."""
+        nxt = route[m.i + 1] if m.i + 1 < len(route) else None
+        if m.place and m.place.startswith("DRAW") and nxt == m.place:
+            radio.send("KEEP")
+        m.parked()
+
     cam = mc.open_camera()
     if cam is None:
         return
@@ -223,11 +265,26 @@ def main():
             # ---- Bluetooth events ----
             if mission:
                 if radio.auto_connected and not was_connected:
+                    if mission.state == "load":
+                        # forget the board's last run first: otherwise a board that is still
+                        # "loaded" from before answers our drawing list with READY and the
+                        # robot would start driving without g
+                        radio.send("NEW")
                     mission.on_connect()
                 was_connected = radio.auto_connected
                 while not radio.auto_in.empty():
-                    mission.on_status(radio.auto_in.get())
+                    text = radio.auto_in.get()
+                    was_at = mission.place
+                    mission.on_status(text)
                     follower.reset()
+                    if text.startswith("OK ") and was_at == "LOAD" and mission.state == "drive":
+                        # parked at the loading zone: stand still until the marbles are reloaded
+                        mission.set_state("load", "reload the marbles, then press g")
+                        print(">>> AT THE LOADING ZONE: reload the zone marbles, then press g")
+                    elif (text.startswith("OK ") and mission.state == "drive" and mission.place
+                          and mission.place == was_at and mission.place.startswith("DRAW")):
+                        # same drawing column again: the robot stays put (tilted), no driving
+                        park(mission)
                 while not mqtt_in.empty():                  # zone colors from MQTT (laptop side)
                     z = mqtt_in.get()
                     if mission.state == "load" and z != mission.zones:
@@ -282,7 +339,7 @@ def main():
                     if mission:
                         mission.arrive_since = mission.arrive_since or now
                         if now - mission.arrive_since >= mc.ARRIVE_HOLD_S:
-                            mission.parked()                   # tells the autobot "A <place>"
+                            park(mission)                      # tells the autobot "A <place>"
                             follower.reset()
                     else:
                         parked_since = parked_since or now
@@ -370,6 +427,8 @@ def main():
                 if mission.state == "load":
                     lines.append("load the marbles in the printed order, then press g"
                                  if mission.zones else "waiting for the zone colors (MQTT)...")
+                    if mission.place and mission.i > 0:
+                        lines.append("AT THE LOADING ZONE: reload the zone marbles, then press g")
                 if mission.state == "done":
                     lines.append("ALL DONE. Press q.")
                 if mission.note:
@@ -394,8 +453,9 @@ def main():
                 if not mission.zones:
                     print("g ignored: the zone colors haven't arrived yet (MQTT) - or use --zones rkg")
                 elif mission.state == "load":
-                    radio.send("NEW")             # forget an earlier run's progress on the autobot
-                    mission.go_pressed()
+                    if mission.i == 0:
+                        radio.send("NEW")         # fresh run: forget an earlier run's progress
+                    mission.go_pressed()          # (at the loading zone: just spin to reload)
             if key in (ord("n"), 13, 10) and place is not None:
                 if mission:
                     print("skipping", place)
