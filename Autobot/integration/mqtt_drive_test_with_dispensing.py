@@ -2,9 +2,10 @@
 mqtt_drive_test_with_dispensing.py - runs on the LAPTOP, next to mission_control.py (same folder).
 Dispense test that gets the ZONE COLORS OVER MQTT, like the real mission.
 
-How the colors travel:  MQTT broker (ME35/zones) -> autobot (main.py, MQTT_ENABLED = True)
-                        -> Bluetooth "Z rgb" -> this program (mission_control.Mission.zones).
-Test the MQTT link first with mqtt_test_laptop.py / mqtt_test_esp.py.
+How the colors travel:  MQTT broker (ME35/zones, default 10.5.9.77) -> THIS laptop (mosquitto_sub)
+                        -> Bluetooth "Z rgb" -> the autobot (main.py, MQTT_ENABLED = False: the
+                        ESP32 can't run Wi-Fi and Bluetooth together).
+Needs mosquitto_sub on the laptop (the mosquitto install folder on PATH).
 
     python mqtt_drive_test_with_dispensing.py              colors from MQTT (waits for them)
     python mqtt_drive_test_with_dispensing.py --zones rkg  colors typed here (no MQTT needed;
